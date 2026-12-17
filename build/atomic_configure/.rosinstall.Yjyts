@@ -1,0 +1,2 @@
+- setup-file:
+    local-name: /home/hshmt/ros/ffs_trt/src/ffs_trt_ros/build/devel/setup.sh

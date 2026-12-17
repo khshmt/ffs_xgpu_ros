@@ -1,0 +1,19 @@
+# One engine (single ONNX) or two (feature_runner, post_runner), in run order.
+engine_paths: ["/home/hshmt/research_projects/Fast-FoundationStereo/output_models/fast_foundationstereo.engine"]
+# Only needed if tensor names differ between engines: ["out_name_of_A:in_name_of_B"]
+links: []
+left_input_name: "left_image"          # empty -> first two inputs of engine 0 (CHECK the startup log)
+right_input_name: "right_image"
+disparity_output_name: "disparity"    # empty -> first output of the last engine
+left_image_topic: /Stereo_Inertial_new/rect_left_img
+right_image_topic: /Stereo_Inertial_new/rect_right_img
+pose_topic: /Stereo_Inertial_new/camera_pose
+right_camera_info_topic: /Stereo_Inertial_new/rect_right_info
+depth_topic: depth/image
+disparity_topic: disparity/image
+left_image_resized: /image
+sync_slop: 0.01
+min_disparity: 0.5
+max_depth: 20.0
+fx: 928.495                      # set BOTH fx and baseline to skip camera_info
+baseline: 0.151394

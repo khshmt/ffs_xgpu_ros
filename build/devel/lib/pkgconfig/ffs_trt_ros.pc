@@ -1,0 +1,8 @@
+prefix=/home/hshmt/ros/ffs_trt/src/ffs_trt_ros/build/devel
+
+Name: ffs_trt_ros
+Description: Description of ffs_trt_ros
+Version: 0.1.0
+Cflags: 
+Libs: -L${prefix}/lib 
+Requires: 
