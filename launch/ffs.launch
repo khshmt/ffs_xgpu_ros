@@ -1,6 +1,6 @@
 <launch>
-  <arg name="config" default="$(find ffs_trt_ros)/config/ffs.yaml"/>
-  <node pkg="ffs_trt_ros" type="ffs_node" name="ffs_stereo" output="screen">
+  <arg name="config" default="$(find ffs_xgpu_ros)/config/ffs.yaml"/>
+  <node pkg="ffs_xgpu_ros" type="ffs_node" name="ffs_stereo" output="screen">
     <rosparam command="load" file="$(arg config)"/>
   </node>
 </launch>

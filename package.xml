@@ -1,13 +1,14 @@
 <?xml version="1.0"?>
 <package format="2">
-  <name>ffs_trt_ros</name>
+  <name>ffs_xgpu_ros</name>
   <version>0.1.0</version>
-  <description>Fast-FoundationStereo TensorRT node (ROS 1): stereo pair in, depth image out</description>
+  <description>Fast-FoundationStereo GPU node (ROS 1): stereo pair in, depth image out. Backends: TensorRT (NVIDIA) or MIGraphX (AMD ROCm), chosen at build time.</description>
   <maintainer email="you@example.com">you</maintainer>
   <license>Apache-2.0</license>
   <buildtool_depend>catkin</buildtool_depend>
   <depend>roscpp</depend>
   <depend>sensor_msgs</depend>
+  <depend>geometry_msgs</depend>
   <depend>message_filters</depend>
   <depend>cv_bridge</depend>
   <depend>libopencv-dev</depend>

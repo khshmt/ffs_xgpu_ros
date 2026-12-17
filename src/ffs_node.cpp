@@ -1,6 +1,6 @@
-// Fast-FoundationStereo TensorRT node (ROS 1 / catkin).
+// Fast-FoundationStereo GPU node (ROS 1 / catkin): TensorRT on NVIDIA or MIGraphX on AMD.
 // Subscribes to a rectified stereo pair (ApproximateTime sync) + right CameraInfo, runs one or more
-// chained TRT engines, publishes disparity (px) and depth (m, 32FC1, NaN = invalid).
+// chained inference engines, publishes disparity (px) and depth (m, 32FC1, NaN = invalid).
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -20,7 +20,7 @@
 #include <sensor_msgs/image_encodings.h>
 #include <opencv2/imgproc.hpp>
 
-#include "ffs_trt_ros/trt_engine.hpp"
+#include "ffs_xgpu_ros/engine_factory.hpp"
 
 class FfsNode {
 public:
@@ -51,11 +51,11 @@ public:
     if (engine_paths.empty())
       throw std::runtime_error("parameter engine_paths is empty");
     for (const auto& p : engine_paths)
-      engines_.push_back(std::make_unique<ffs_trt::TrtEngine>(p));
+      engines_.push_back(ffs_xgpu::makeEngine(p));
     // engine wiring: connect outputs of earlier engines to inputs of later engines based on links
     wire(links);
     allocHost();  // allocate pinned host memory for input/output tensors
-    FFS_CUDA_CHECK(cudaStreamCreate(&stream_));
+    FFS_GPU_CHECK(gpuStreamCreate(&stream_));
 
     if (fx_ > 0.0 && baseline_ > 0.0)
       have_info_ = true;
@@ -75,20 +75,20 @@ public:
     sync_->registerCallback(&FfsNode::onPair, this);
 
     warmup();
-    ROS_INFO("ready: engine input %dx%d (WxH)", W_, H_);
+    ROS_INFO("ready (%s): engine input %dx%d (WxH)", ffs_xgpu::kBackendName, W_, H_);
   }
 
   ~FfsNode() {
     if (stream_) {
-      cudaStreamSynchronize(stream_);
-      cudaStreamDestroy(stream_);
+      gpuStreamSynchronize(stream_);
+      gpuStreamDestroy(stream_);
     }
     if (h_left_)
-      cudaFreeHost(h_left_);
+      gpuFreeHost(h_left_);
     if (h_right_)
-      cudaFreeHost(h_right_);
+      gpuFreeHost(h_right_);
     if (h_disp_)
-      cudaFreeHost(h_disp_);
+      gpuFreeHost(h_disp_);
   }
 
 private:
@@ -122,11 +122,11 @@ private:
     for (size_t k = 0; k < engines_.size(); ++k)
       for (const auto& t : engines_[k]->tensors()) {
         std::string dims;
-        for (int d = 0; d < t.dims.nbDims; ++d)
-          dims += (d ? "x" : "") + std::to_string(t.dims.d[d]);
-        ROS_INFO("engine %zu %s '%s' [%s] dtype=%d", k,
+        for (size_t d = 0; d < t.dims.size(); ++d)
+          dims += (d ? "x" : "") + std::to_string(t.dims[d]);
+        ROS_INFO("engine %zu %s '%s' [%s] dtype=%s", k,
                  t.is_input ? "IN " : "OUT", t.name.c_str(), dims.c_str(),
-                 static_cast<int>(t.type));
+                 ffs_xgpu::dtypeName(t.type));
       }
 
     auto& e0 = *engines_[0];
@@ -193,24 +193,24 @@ private:
       throw std::runtime_error("disparity output not found: " + disp_name_);
 
     for (auto* t : {left_t_, right_t_, disp_t_})
-      if (t->type != nvinfer1::DataType::kFLOAT)
+      if (t->type != ffs_xgpu::DType::kFloat)
         throw std::runtime_error("I/O tensor '" + t->name +
                                  "' is not FP32 (build engine with FP32 I/O)");
-    if (left_t_->dims.nbDims != 4 || left_t_->dims.d[1] != 3)
+    if (left_t_->dims.size() != 4 || left_t_->dims[1] != 3)
       throw std::runtime_error("expected left input NCHW with C=3");
-    H_ = static_cast<int>(left_t_->dims.d[2]);
-    W_ = static_cast<int>(left_t_->dims.d[3]);
+    H_ = static_cast<int>(left_t_->dims[2]);
+    W_ = static_cast<int>(left_t_->dims[3]);
     if (disp_t_->count != static_cast<size_t>(H_) * W_)
       throw std::runtime_error("disparity output element count != H*W");
   }
 
   void allocHost() {
-    FFS_CUDA_CHECK(
-      cudaMallocHost(reinterpret_cast<void**>(&h_left_), left_t_->bytes));
-    FFS_CUDA_CHECK(
-      cudaMallocHost(reinterpret_cast<void**>(&h_right_), right_t_->bytes));
-    FFS_CUDA_CHECK(
-      cudaMallocHost(reinterpret_cast<void**>(&h_disp_), disp_t_->bytes));
+    FFS_GPU_CHECK(
+      gpuMallocHost(reinterpret_cast<void**>(&h_left_), left_t_->bytes));
+    FFS_GPU_CHECK(
+      gpuMallocHost(reinterpret_cast<void**>(&h_right_), right_t_->bytes));
+    FFS_GPU_CHECK(
+      gpuMallocHost(reinterpret_cast<void**>(&h_disp_), disp_t_->bytes));
   }
 
   // ---- inference ----------------------------------------------------------------------
@@ -231,16 +231,16 @@ private:
   }
 
   void infer() {
-    FFS_CUDA_CHECK(cudaMemcpyAsync(left_t_->dev, h_left_, left_t_->bytes,
-                                   cudaMemcpyHostToDevice, stream_));
-    FFS_CUDA_CHECK(cudaMemcpyAsync(right_t_->dev, h_right_, right_t_->bytes,
-                                   cudaMemcpyHostToDevice, stream_));
+    FFS_GPU_CHECK(gpuMemcpyAsync(left_t_->dev, h_left_, left_t_->bytes,
+                                   gpuMemcpyHostToDevice, stream_));
+    FFS_GPU_CHECK(gpuMemcpyAsync(right_t_->dev, h_right_, right_t_->bytes,
+                                   gpuMemcpyHostToDevice, stream_));
     for (auto& e : engines_)
       if (!e->enqueue(stream_))
-        throw std::runtime_error("enqueueV3 failed");
-    FFS_CUDA_CHECK(cudaMemcpyAsync(h_disp_, disp_t_->dev, disp_t_->bytes,
-                                   cudaMemcpyDeviceToHost, stream_));
-    FFS_CUDA_CHECK(cudaStreamSynchronize(stream_));
+        throw std::runtime_error("engine enqueue failed");
+    FFS_GPU_CHECK(gpuMemcpyAsync(h_disp_, disp_t_->dev, disp_t_->bytes,
+                                   gpuMemcpyDeviceToHost, stream_));
+    FFS_GPU_CHECK(gpuStreamSynchronize(stream_));
   }
 
   void warmup() {
@@ -300,12 +300,12 @@ private:
   }
   
 private:
-  std::vector<std::unique_ptr<ffs_trt::TrtEngine>> engines_;
-  ffs_trt::IOTensor *left_t_{nullptr}, *right_t_{nullptr}, *disp_t_{nullptr};
+  std::vector<std::unique_ptr<ffs_xgpu::InferEngine>> engines_;
+  ffs_xgpu::IOTensor *left_t_{nullptr}, *right_t_{nullptr}, *disp_t_{nullptr};
   std::string left_name_, right_name_, disp_name_;
   int H_{0}, W_{0};
   float *h_left_{nullptr}, *h_right_{nullptr}, *h_disp_{nullptr};
-  cudaStream_t stream_{nullptr};
+  gpuStream_t stream_{nullptr};
 
   double fx_{0}, baseline_{0}, min_disp_{0.5}, max_depth_{20.0};
   bool have_info_{false};

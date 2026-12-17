@@ -1,4 +1,5 @@
 # One engine (single ONNX) or two (feature_runner, post_runner), in run order.
+# TensorRT build: .engine files (trtexec). MIGraphX build: .mxr files (ffs_mx_build).
 engine_paths: ["/home/hshmt/research_projects/Fast-FoundationStereo/output_models/fast_foundationstereo.engine"]
 # Only needed if tensor names differ between engines: ["out_name_of_A:in_name_of_B"]
 links: []

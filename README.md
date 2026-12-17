@@ -1,11 +1,20 @@
-# Fast-FoundationStereo → ONNX → TensorRT → ROS 1 (Noetic)
+# ffs_xgpu_ros: Fast-FoundationStereo → ONNX → GPU engine → ROS 1 (Noetic)
 
 Goal: a ROS 1 node that subscribes to a rectified stereo pair and publishes a depth image, with the
-Fast-FoundationStereo (FFS) network running in TensorRT (TRT).
+Fast-FoundationStereo (FFS) network running on the GPU. The inference backend is chosen at build time:
 
-> **Status:** the ROS package (`ffs_trt_ros/`) was written but **not compiled or run** by me (no GPU/ROS/TRT in my
-> sandbox). Treat the first build as a debugging session. Steps 2–3 depend on the FFS repo's own scripts, which I
-> could not inspect; follow its README where it differs from what I wrote here.
+| GPU | Backend | Engine file | Build flag |
+|---|---|---|---|
+| NVIDIA | CUDA + TensorRT (TRT) | `.engine` (from `trtexec`) | `-DFFS_GPU_BACKEND=TENSORRT` (default) |
+| AMD | ROCm/HIP + MIGraphX | `.mxr` (from `ffs_mx_build`) | `-DFFS_GPU_BACKEND=MIGRAPHX` |
+
+Both start from the same ONNX file and use the same `config/ffs.yaml` (only `engine_paths` changes).
+Steps 1–11 describe the NVIDIA path; section 12 lists what differs on AMD.
+
+> **Status:** the TensorRT build has been compiled and run against a real engine (engine load + warmup).
+> The MIGraphX build has only been compile-checked against the MIGraphX API headers; it has not run on an AMD
+> GPU yet, so treat the first AMD build as a debugging session. Steps 2–3 depend on the FFS repo's own scripts;
+> follow its README where it differs from what is written here.
 
 ## 0. The pipeline in one picture
 
@@ -131,12 +140,15 @@ demo normalizes before the network (e.g. divides by 255 or applies mean/std), ch
 
 ```bash
 mkdir -p ~/ffs_ws/src && cd ~/ffs_ws/src
-unzip /path/to/ffs_trt_ros.zip        # gives ffs_trt_ros/
+git clone <this repo> ffs_xgpu_ros   # or copy the package folder here
 cd ~/ffs_ws
 source /opt/ros/noetic/setup.bash
 catkin_make -DTENSORRT_ROOT=/path/to/TensorRT      # omit if TRT is installed via apt/deb
 source devel/setup.bash
 ```
+
+`FFS_GPU_BACKEND` defaults to `TENSORRT`. It is cached, so when switching backends delete `build/` and `devel/`
+first.
 
 Needs: `ros-noetic-cv-bridge`, `ros-noetic-message-filters`, CUDA toolkit headers, TensorRT headers/libs.
 Common failures: `TensorRT not found` (set `-DTENSORRT_ROOT`), `cuda_runtime_api.h` missing (install the CUDA
@@ -166,7 +178,7 @@ engine 1 IN  'xyz'   ...
 
 ```bash
 roscore &
-roslaunch ffs_trt_ros ffs.launch
+roslaunch ffs_xgpu_ros ffs.launch
 rosbag play your_stereo.bag            # or your live camera driver, publishing RECTIFIED images
 rostopic hz /depth/image
 rosrun rqt_image_view rqt_image_view   # view /disparity/image first; it is easier to judge than depth
@@ -191,5 +203,55 @@ resolution). Both carry the left image's header.
 
 - Inference runs inside the subscriber callback; at high frame rates, frames queue/drop. Use a worker thread if that matters.
 - Resize and layout conversion run on the CPU with OpenCV. Once the engine is fast, that becomes the bottleneck;
-  next step is a CUDA kernel for resize + normalize + planar layout.
+  next step is a GPU kernel (CUDA/HIP) for resize + normalize + planar layout.
 - Images are assumed already rectified. Run `stereo_image_proc` (or your own rectification) first.
+
+## 12. AMD GPUs (ROCm + MIGraphX)
+
+Steps 2–4 (weights, ONNX export, inspection) and 8–9 (configure, run) are the same. What changes:
+
+**Requirements.** ROCm with the MIGraphX and HIP development packages (e.g. `migraphx-dev`, `hip-dev`; default
+install root `/opt/rocm`). Check before installing:
+- that your GPU is on the ROCm supported-GPU list (many consumer Radeon cards are only partly supported), and
+- that your ROCm version supports your OS. ROS Noetic needs Ubuntu 20.04, and recent ROCm releases may no longer
+  support 20.04; if so, run ROS Noetic and ROCm together in a Docker container that your ROCm release supports.
+
+**Build** (from a clean workspace):
+
+```bash
+source /opt/ros/noetic/setup.bash
+catkin_make -DFFS_GPU_BACKEND=MIGRAPHX            # add -DROCM_PATH=/path/to/rocm if not /opt/rocm
+source devel/setup.bash
+```
+
+This builds `ffs_node` against HIP + MIGraphX, plus `ffs_mx_build`, the MIGraphX counterpart of `trtexec`.
+
+**Compile the engine** on the AMD machine that will run the node (like TRT engines, `.mxr` files are tied to the
+GPU architecture and MIGraphX version):
+
+```bash
+rosrun ffs_xgpu_ros ffs_mx_build fast_foundationstereo.onnx fast_foundationstereo.mxr --fp16
+```
+
+It prints the input/output shapes and writes two files:
+- `fast_foundationstereo.mxr`: the compiled program, and
+- `fast_foundationstereo.mxr.outputs`: the ONNX output names (e.g. `disparity`). MIGraphX itself drops output
+  names; the node reads this file so `disparity_output_name` and `links` work unchanged. Without it, outputs are
+  called `output_0`, `output_1`, ...
+
+Keep the `.onnx.data` file (external weights) next to the `.onnx` when compiling.
+
+**Configure:** point `engine_paths` in `config/ffs.yaml` at the `.mxr` file(s). Everything else stays the same.
+On startup the node logs `ready (MIGraphX (AMD ROCm)) ...`.
+
+**Check accuracy** as in step 6: compare the disparity against PyTorch on one pair, with and without `--fp16`.
+
+**Troubleshooting (AMD)**
+
+| Symptom | Likely cause |
+|---|---|
+| `could not find hip` / `migraphx` at CMake time | ROCm dev packages missing, or set `-DROCM_PATH`. |
+| `MIGraphX load failed` | `.mxr` compiled on another GPU arch or MIGraphX version. Recompile it on this machine. |
+| `loads compiled .mxr programs, not ONNX` | `engine_paths` points at the `.onnx`; run `ffs_mx_build` first. |
+| `disparity output not found` | No `.mxr.outputs` file next to the `.mxr`; set `disparity_output_name: output_0`. |
+| `HIP error: ...` at startup | GPU not visible to ROCm (check `rocminfo`; your user needs the `render`/`video` groups). |
