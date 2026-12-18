@@ -1,0 +1,4 @@
+# Needed only by: export_model.py --to torchscript
+onnx
+onnx2torch
+onnxruntime

@@ -1,2 +1,12 @@
 .vscode/
 build/
+devel/
+.pixi/
+__pycache__/
+# model files: large and, except ONNX, tied to one machine
+*.pt
+*.onnx
+*.onnx.data
+*.engine
+*.mxr
+*.mxr.outputs

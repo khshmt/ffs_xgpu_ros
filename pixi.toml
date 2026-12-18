@@ -1,0 +1,81 @@
+# One environment per GPU vendor:   pixi run -e amd build   |   pixi run -e nvidia build
+[workspace]
+name = "ffs_xgpu_ros"
+channels = ["https://prefix.dev/conda-forge", "https://prefix.dev/robostack-noetic"]
+platforms = ["linux-64"]
+
+# ---- shared: ROS 1 Noetic and the C++ toolchain ------------------------------------------
+[dependencies]
+python = "3.12.*"
+pip = "*"
+numpy = "*"
+ros-noetic-ros-base = "*"
+ros-noetic-cv-bridge = "*"
+ros-noetic-image-transport = "*"
+ros-noetic-message-filters = "*"
+ros-noetic-sensor-msgs = "*"
+ros-noetic-geometry-msgs = "*"
+ros-noetic-rosbag = "*"
+ros-noetic-rviz = "*"            # optional
+compilers = "*"
+cmake = "*"
+make = "*"
+pkg-config = "*"
+
+[activation]
+scripts = ["scripts/pixi_activate.sh"]   # sources devel/<environment>/setup.sh once it is built
+
+# ---- shared by both GPU environments: build/run tasks and model export tools -------------
+[feature.gpu.pypi-dependencies]
+timm = "*"
+einops = "*"
+omegaconf = "*"
+onnx = "*"
+onnx2torch = "*"
+onnxruntime = "*"
+
+[feature.gpu.tasks]
+configure = "cmake -S . -B build/$PIXI_ENVIRONMENT_NAME -DCMAKE_BUILD_TYPE=Release -DFFS_GPU_BACKEND=LIBTORCH -DCATKIN_DEVEL_PREFIX=$PIXI_PROJECT_ROOT/devel/$PIXI_ENVIRONMENT_NAME -DTorch_DIR=$CONDA_PREFIX/lib/python3.12/site-packages/torch/share/cmake/Torch"
+build = { cmd = "cmake --build build/$PIXI_ENVIRONMENT_NAME --parallel", depends-on = ["configure"] }
+clean = "rm -rf build/$PIXI_ENVIRONMENT_NAME devel/$PIXI_ENVIRONMENT_NAME"
+launch = "roslaunch ffs_xgpu_ros ffs.launch"
+export-model = "python scripts/export_model.py"
+check-gpu = "python -c \"import torch; print(torch.__version__, 'GPU:', torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'NOT FOUND')\""
+
+# ---- AMD: ROCm torch. gfx1151 = Strix Halo; other GPU families need their own index URL ---
+# Every ROCm package is listed with its index, so all other packages still come from PyPI.
+[feature.amd.pypi-dependencies]
+torch = { version = "==2.9.1+rocm7.13.0", index = "https://repo.amd.com/rocm/whl/gfx1151/" }
+torchvision = { version = "==0.24.0+rocm7.13.0", index = "https://repo.amd.com/rocm/whl/gfx1151/" }
+triton = { version = "==3.5.1+rocm7.13.0", index = "https://repo.amd.com/rocm/whl/gfx1151/" }
+rocm = { version = "==7.13.0", extras = ["libraries", "devel"], index = "https://repo.amd.com/rocm/whl/gfx1151/" }
+rocm-sdk-core = { version = "==7.13.0", index = "https://repo.amd.com/rocm/whl/gfx1151/" }
+rocm-sdk-devel = { version = "==7.13.0", index = "https://repo.amd.com/rocm/whl/gfx1151/" }   # HIP headers and CMake files
+rocm-sdk-libraries-gfx1151 = { version = "==7.13.0", index = "https://repo.amd.com/rocm/whl/gfx1151/" }
+
+[feature.amd.activation.env]
+ROCM_PATH = "$CONDA_PREFIX/lib/python3.12/site-packages/_rocm_sdk_devel"
+HIP_PATH = "$CONDA_PREFIX/lib/python3.12/site-packages/_rocm_sdk_devel"
+
+[feature.amd.tasks]
+rocm-init = "rocm-sdk init"   # unpacks the ROCm development files; does nothing if already done
+configure = { cmd = "cmake -S . -B build/$PIXI_ENVIRONMENT_NAME -DCMAKE_BUILD_TYPE=Release -DFFS_GPU_BACKEND=LIBTORCH -DCATKIN_DEVEL_PREFIX=$PIXI_PROJECT_ROOT/devel/$PIXI_ENVIRONMENT_NAME -DTorch_DIR=$CONDA_PREFIX/lib/python3.12/site-packages/torch/share/cmake/Torch", depends-on = ["rocm-init"] }
+
+# ---- NVIDIA: PyPI's torch 2.9.1 is built for CUDA 12.8 ------------------------------------
+[feature.nvidia.pypi-dependencies]
+torch = "==2.9.1"
+torchvision = "==0.24.1"
+
+[feature.nvidia.dependencies]   # torch's CMake files need the CUDA compiler and libraries
+cuda-version = "12.8.*"
+cuda-nvcc = "*"
+cuda-cudart-dev = "*"
+cuda-nvrtc-dev = "*"
+cuda-nvtx-dev = "*"
+libcufft-dev = "*"
+gxx = "14.*"                    # newest GCC that CUDA 12.8 accepts
+gcc = "14.*"
+
+[environments]
+amd = ["amd", "gpu"]
+nvidia = ["nvidia", "gpu"]
